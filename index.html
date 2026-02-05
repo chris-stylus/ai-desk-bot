@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Assistant Control Panel</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+</head>
+<body class="bg-slate-900 text-white font-sans p-4 md:p-10">
+    <div class="max-w-4xl mx-auto">
+        <header class="flex justify-between items-center mb-10 border-b border-slate-700 pb-5">
+            <h1 class="text-3xl font-bold bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+                ESP32 AI Assistant
+            </h1>
+            <div id="connectionStatus" class="px-3 py-1 rounded-full text-xs bg-red-900 text-red-200">Disconnected</div>
+        </header>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
+            <!-- Status Card -->
+            <div class="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
+                <h3 class="text-slate-400 uppercase text-xs font-bold tracking-widest mb-2">Live Status</h3>
+                <p id="statusText" class="text-2xl font-mono text-blue-400">Loading...</p>
+            </div>
+            
+            <!-- Toggle Card -->
+            <div class="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl flex flex-col justify-between">
+                <h3 class="text-slate-400 uppercase text-xs font-bold tracking-widest mb-2">Power Control</h3>
+                <button id="toggleBtn" class="w-full py-3 rounded-xl font-bold transition-all bg-emerald-600 hover:bg-emerald-500">
+                    ENABLE ASSISTANT
+                </button>
+            </div>
+
+            <!-- LED Color -->
+            <div class="bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
+                <h3 class="text-slate-400 uppercase text-xs font-bold tracking-widest mb-2">LED Override</h3>
+                <input type="color" id="ledColor" class="w-full h-12 rounded bg-transparent cursor-pointer">
+            </div>
+        </div>
+
+        <div class="space-y-6">
+            <div class="bg-slate-800 p-8 rounded-2xl border border-slate-700">
+                <h3 class="text-slate-400 text-sm mb-4">Transcript</h3>
+                <div class="space-y-4">
+                    <div class="p-4 bg-slate-900 rounded-lg border-l-4 border-blue-500">
+                        <span class="text-xs text-slate-500 block mb-1">USER</span>
+                        <p id="userText" class="italic text-slate-300">"Waiting for speech..."</p>
+                    </div>
+                    <div class="p-4 bg-slate-900 rounded-lg border-l-4 border-emerald-500">
+                        <span class="text-xs text-slate-500 block mb-1">AI ASSISTANT</span>
+                        <p id="aiResponse" class="text-slate-200 font-medium">"Ready to help."</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-slate-800 p-8 rounded-2xl border border-slate-700">
+                <h3 class="text-slate-400 text-sm mb-4">Send Manual Command</h3>
+                <div class="flex gap-2">
+                    <input type="text" id="manualCmd" placeholder="Type a message to the assistant..." 
+                           class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 focus:outline-none focus:border-blue-500">
+                    <button id="sendCmd" class="bg-blue-600 px-6 py-3 rounded-xl font-bold hover:bg-blue-500 transition-colors">SEND</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyB94odAYxuMJIBFB3C6jmgGpzoB4srWfRM",
+            authDomain: "ai-desk-bot.firebaseapp.com",
+            databaseURL: "https://ai-desk-bot-default-rtdb.firebaseio.com",
+            projectId: "ai-desk-bot",
+            storageBucket: "ai-desk-bot.firebasestorage.app",
+            messagingSenderId: "205630268268",
+            appId: "1:205630268268:web:60a04408804e044252c949",
+            measurementId: "G-2HJE7Z5G6J"
+        };
+
+        // Initialize Firebase
+        const app = firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+        const auth = firebase.auth();
+        
+        // Define a specific path that matches the ESP32 code and common Realtime Database rules
+        // Note: In Realtime Database, if you get Permission Denied, ensure your rules allow read/write to "assistant"
+        const assistantPath = 'assistant';
+        const assistantRef = db.ref(assistantPath);
+
+        // UI Elements
+        const statusText = document.getElementById('statusText');
+        const userText = document.getElementById('userText');
+        const aiResponse = document.getElementById('aiResponse');
+        const toggleBtn = document.getElementById('toggleBtn');
+        const manualCmd = document.getElementById('manualCmd');
+        const sendCmd = document.getElementById('sendCmd');
+        const connectionStatus = document.getElementById('connectionStatus');
+
+        // Handle Authentication
+        auth.onAuthStateChanged((user) => {
+            if (user) {
+                console.log("Logged in:", user.uid);
+                setupListeners();
+            } else {
+                console.log("Signing in anonymously...");
+                auth.signInAnonymously().catch(err => {
+                    console.error("Auth error:", err);
+                    connectionStatus.innerText = "Auth Error";
+                });
+            }
+        });
+
+        function setupListeners() {
+            // First, try to initialize the node if it doesn't exist (to avoid null errors)
+            assistantRef.once('value').then(snap => {
+                if (!snap.exists()) {
+                    assistantRef.set({
+                        enabled: true,
+                        status: 'Idle',
+                        lastUserText: 'Waiting for speech...',
+                        lastAiResponse: 'Ready to help.'
+                    });
+                }
+            }).catch(e => console.warn("Init check failed (permissions?):", e));
+
+            // Setup real-time listener
+            assistantRef.on('value', (snapshot) => {
+                const data = snapshot.val();
+                if (!data) return;
+
+                statusText.innerText = data.status || "Idle";
+                userText.innerText = data.lastUserText || "Waiting for speech...";
+                aiResponse.innerText = data.lastAiResponse || "Ready to help.";
+                
+                connectionStatus.innerText = "Connected";
+                connectionStatus.className = "px-3 py-1 rounded-full text-xs bg-emerald-900 text-emerald-200";
+
+                if (data.enabled) {
+                    toggleBtn.innerText = "DISABLE ASSISTANT";
+                    toggleBtn.className = "w-full py-3 rounded-xl font-bold bg-red-600 hover:bg-red-500";
+                } else {
+                    toggleBtn.innerText = "ENABLE ASSISTANT";
+                    toggleBtn.className = "w-full py-3 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500";
+                }
+            }, (error) => {
+                console.error("Firebase permission/data error:", error);
+                connectionStatus.innerText = "Permission Denied";
+                connectionStatus.className = "px-3 py-1 rounded-full text-xs bg-red-900 text-red-200";
+                
+                // Alert the user about Database Rules
+                if (error.code === 'PERMISSION_DENIED') {
+                    console.error("Please check your Firebase Realtime Database Rules. They should allow authenticated users to read/write.");
+                }
+            });
+        }
+
+        toggleBtn.onclick = () => {
+            if (!auth.currentUser) return;
+            assistantRef.child('enabled').once('value', (snap) => {
+                const current = snap.exists() ? snap.val() : false;
+                assistantRef.update({ enabled: !current });
+            });
+        };
+
+        sendCmd.onclick = () => {
+            if (!auth.currentUser) return;
+            const val = manualCmd.value;
+            if(!val) return;
+            assistantRef.update({ 
+                command: val, 
+                status: 'Command Sent' 
+            }).then(() => {
+                manualCmd.value = "";
+            }).catch(err => console.error("Update failed:", err));
+        };
+
+        document.getElementById('ledColor').onchange = (e) => {
+            if (!auth.currentUser) return;
+            assistantRef.update({ ledOverride: e.target.value });
+        };
+    </script>
+</body>
+</html>
